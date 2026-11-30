@@ -268,7 +268,8 @@ int core_init(struct core_params *p)
         ide_claim();
     }
     core_flags |= CF_DISK;
-    if (plat_mode == PM_DOS && blk_count()) cb->flags |= CBF_HAVEDISK;
+    /* /FASTIDE: resident for the VxD even with no disk of its own in DOS */
+    if (plat_mode == PM_DOS && (blk_count() || (cb->opts2 & OPT2_FASTIDE))) cb->flags |= CBF_HAVEDISK;
 #elif defined(WIN_AUDIO)
     if (p->flags & CPF_PNP) {
         aeng_init();

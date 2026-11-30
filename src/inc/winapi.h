@@ -140,6 +140,7 @@ struct winfw {
 #define OPT2_NORELOC    0x0040  /* /NORELOC  : no relocation pass at the start; a BAR above 4G is moved when its driver starts */
 #define OPT2_ALL4G      0x0800  /* /ALL4G    : the relocation pass moves every device and bridge window, not only WINDRV's */
 #define OPT2_NOPS2      0x0400  /* /NOPS2    : (WINUSB) leave the PS/2 mouse to Windows / the BIOS in 386 enhanced mode */
+#define OPT2_FASTIDE    0x1000  /* /FASTIDE  : (WINDISK) IDE only in Windows 386 enhanced mode: the BIOS disks' channels, for 32-bit disk access */
 #define OPT2_NOTP       0x1000  /* /NOTP     : (WINUSB) PS/2 touchpads stay in their mouse mode, no SMBus touchpads */
 #define OPT2_NOSMB      0x2000  /* /NOSMB    : (WINUSB) touchpads on PS/2 only, not on SMBus */
 #define OPT2_NOTPVOL    0x4000  /* /NOTPVOL  : (WINAUDIO) leave the ThinkPad volume / mute switch alone */
