@@ -99,6 +99,7 @@ OPT2_NOPS2      equ 0400h
 OPT2_NOTP       equ 1000h
 OPT2_NOSMB      equ 2000h
 OPT2_ALL4G      equ 0800h
+OPT2_FASTIDE    equ 1000h
 OPT2_DSP        equ 0080h
 OPT2_DMIC       equ 0100h
 OPT2_NODSP      equ 0200h
@@ -4913,6 +4914,10 @@ optab2:
         db 'NOTPVOL', 0
         dd OPT2_USBSB
         db 'USBSB', 0
+%endif
+%ifdef PKG_DISK
+        dd OPT2_FASTIDE
+        db 'FASTIDE', 0
 %endif
         dd OPT2_NORELOC
         db 'NORELOC', 0

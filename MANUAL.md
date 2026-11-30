@@ -181,6 +181,7 @@ starts. EMM386 works too (VCPI); WINDISK.SYS after EMM386 is the tested order.
 | Option | Meaning |
 |--------|---------|
 | `/NOIDE`  | do not use IDE controllers |
+| `/FASTIDE`| Windows 3.1: 32-bit disk access for the IDE boot disk too (§4, §7); MS-DOS keeps IDE |
 | `/PIO`    | no bus-master DMA on IDE (PIO only) |
 | `/ISA`    | also scan the ISA IDE channels 3 and 4 (1E8h / 3EEh, 168h / 36Eh) |
 | `/NOAHCI` | do not use AHCI controllers |
@@ -237,6 +238,24 @@ device=*int13
 * Windows' INT13 device supports only 80h and 81h; other BIOS disks stay with the BIOS.
 * The "32-bit disk access" box of Control Panel → 386 Enhanced → Virtual Memory is for WDCTRL
   only; WINDISK looks at the `32BitDiskAccess` value of SYSTEM.INI.
+* **IDE boot disks (`/FASTIDE`).** Without it the IDE channel of the BIOS disks stays with
+  the BIOS (§7) and only AHCI / NVMe BIOS disks get 32-bit disk access. With `/FASTIDE` the
+  DOS driver still leaves IDE alone (as `/NOIDE`) but stays resident; inside Windows, with
+  `32BitDiskAccess=on`, the VxD takes the IDE channels of BIOS drives 80h / 81h at
+  Sys_Critical_Init, registers them with BlockDev and gives the channels back at Windows'
+  exit. A channel with a CD/DVD drive on it (used by the DOS CD driver) or with a BIOS disk
+  that is not matched without doubt is given back at once.
+* **Extended INT 13h.** Windows 3.1's INT13 device translates only the classic calls 00h–1Ah
+  into BlockDev commands; for a drive owned by a FastDisk driver it answers 41h–48h itself
+  with error 01h. MS-DOS 7.x reads LBA partitions (types 0Ch, 0Eh, 0Fh) only with 42h / 43h,
+  so with any FastDisk driver alone such a disk becomes unreadable once Windows has started
+  ("Cannot find or load required file KRNL386.EXE"; WINDISK 1.2 on an AHCI boot disk too).
+  WINDISK.386 serves the extended calls of the BIOS drives it gave to BlockDev (IDE with
+  `/FASTIDE`, AHCI, NVMe) itself, through its V86 INT 13h hook, and lets the classic calls
+  go down the V86 chain: IO.SYS → BlockDev → WINDISK. IFSMGR (32-bit file access) learns
+  where each DOS drive lies by watching that chain (CHS boot-sector reads), so VFAT.386 can
+  mount a CHS FAT16 drive (it also needs a permanent swap file: IFSMGR does not mount a
+  drive with an open MS-DOS file, and a temporary swap file always is).
 
 ## 4a. Windows 95 / 98 / ME
 
@@ -380,6 +399,9 @@ needed; both loaded together do no harm.
   falls back to PIO. The PRD table never crosses a 64 KB boundary.
 * On the channels the driver uses the device interrupt is turned off (nIEN) and it polls;
   IRQ 14 / 15 stay with the BIOS and Windows.
+* With `/FASTIDE` (Windows 3.1, §4) the VxD takes the BIOS disks' channels, which the BIOS
+  still drives until BlockDev routes their INT 13h calls (Init_Complete): after each of its
+  own commands it reads the status (INTRQ cleared) and turns the device interrupt back on.
 * **Sharing with the BIOS:** the channel of a disk one of whose partitions DOS uses through
   INT 13h, and the primary legacy channel carrying a BIOS disk (boot disk; WDCTRL / 32-bit
   disk access in Windows), are **left to the BIOS**; no device of that channel is touched.

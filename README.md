@@ -69,6 +69,7 @@ Refresh). Uninstall: `UNINDISK`.
 | Option | Meaning |
 |--------|---------|
 | `/NOIDE`, `/NOAHCI`, `/NONVME` | leave that kind of controller to the BIOS |
+| `/FASTIDE` | Windows 3.1: 32-bit disk access for the IDE boot disk too (MS-DOS keeps IDE) |
 | `/ALL` | also the partitions DOS does not use on disks the BIOS serves |
 | `/NVME` | take over the NVMe controller the BIOS boots from too |
 | `/PIO` | IDE without DMA |

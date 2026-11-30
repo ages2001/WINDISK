@@ -47,6 +47,8 @@ struct ide_chan {
     u8 haspci;
     u8 owned;           /* not shared with the BIOS: polled with nIEN set */
     u8 cdonly;          /* VxD: a channel the BIOS keeps, only its CD drives are used */
+    u8 taken;           /* VxD with /FASTIDE: the BIOS disks' channel, taken for 32-bit disk access */
+    u8 atapi;           /* /FASTIDE: a CD drive is on the channel too (the DOS CD driver's) */
     u8 no;              /* 0 primary, 1 secondary */
     struct pcidev pci;
     struct ide_dev *dev[2];
@@ -143,6 +145,16 @@ static void chan_irq_off(struct ide_chan *c)
     if (c->owned) outb(c->ctl, 0x02);   /* nIEN: polled operation */
 }
 
+/* /FASTIDE: the channel stays usable by the BIOS between our commands (Windows sends the
+   BIOS drives' INT 13h calls to BlockDev only from Init_Complete on, and code may still
+   call the BIOS directly): status read (INTRQ cleared), interrupts back on */
+static void chan_irq_back(struct ide_chan *c)
+{
+    if (!c->taken) return;
+    (void)inb(c->cmd + R_STATUS);
+    outb(c->ctl, 0);
+}
+
 static int pio_rw(struct ide_dev *d, u64 lba, u32 cnt, u8 *buf, int wr)
 {
     struct ide_chan *c = d->ch;
@@ -228,7 +240,7 @@ static void soft_reset(struct ide_chan *c)
     wait_bsy(c, 3000);
 }
 
-static int ide_rw(struct blkdev *bd, u64 lba, u32 cnt, void *buf, int wr)
+static int ide_rw1(struct blkdev *bd, u64 lba, u32 cnt, void *buf, int wr)
 {
     struct ide_dev *d = bd->priv;
     int r;
@@ -248,17 +260,25 @@ static int ide_rw(struct blkdev *bd, u64 lba, u32 cnt, void *buf, int wr)
     return r ? -1 : 0;
 }
 
+static int ide_rw(struct blkdev *bd, u64 lba, u32 cnt, void *buf, int wr)
+{
+    int r = ide_rw1(bd, lba, cnt, buf, wr);
+    chan_irq_back(((struct ide_dev *)bd->priv)->ch);
+    return r;
+}
+
 static int ide_flush(struct blkdev *bd)
 {
     struct ide_dev *d = bd->priv;
     struct ide_chan *c = d->ch;
     int s;
     chan_irq_off(c);
-    if (wait_bsy(c, 5000) < 0) return -1;
+    if (wait_bsy(c, 5000) < 0) { chan_irq_back(c); return -1; }
     select_dev(c, d->slave, 0);
     outb(c->cmd + R_CMD, d->lba48 ? 0xEA : 0xE7);
     s = wait_bsy(c, 30000);
     (void)inb(c->cmd + R_STATUS);
+    chan_irq_back(c);
     return s < 0 ? -1 : 0;
 }
 
@@ -381,6 +401,11 @@ static void probe_dev(struct ide_chan *c, int slave)
     u16 *id = kmalloc_align(512, 16);
     struct ide_dev *d;
     int r = identify(c, slave, id);
+    if (r > 0 && c->taken && !(cb->flags & CBF_WINCD)) {    /* /FASTIDE: the DOS CD driver's (not WINCD) */
+        c->atapi = 1;
+        kfree(id);
+        return;
+    }
     if (r > 0) {
         /* ATAPI: CD/DVD drives (peripheral type 5 in word 0) */
         if (identify_packet(c, slave, id) == 0 && ((id[0] >> 8) & 0x1F) == 5) {
@@ -482,7 +507,15 @@ static int chan_allowed(u16 cmd)
 static void add_chan(struct pcidev *p, int no, u16 cmd, u16 ctl, u16 bm, u8 irq, int native)
 {
     struct ide_chan *c;
+    int take = 0;
     if (!cmd || !ctl || nchan >= MAXCHAN || port_claimed(cmd)) return;
+    /* /FASTIDE: in Windows the VxD takes the channels for 32-bit disk access (as WDCTRL
+       does: Windows then sends the BIOS drives' INT 13h calls to us). The DOS driver treats
+       IDE as without the option: the BIOS keeps its disks' channels, CD drives are used. CD
+       drives on a taken channel stay with the DOS CD driver unless that is WINCD.SYS */
+    if ((cb->opts2 & OPT2_FASTIDE) && !(core_flags & CF_PNP) && plat_mode == PM_VXD &&
+        (core_flags & CF_FDWANT))
+        take = 1;
     c = kmalloc(sizeof(*c));
     /* in the VxD a channel the BIOS kept is used for its CD drives only, interrupts on */
     c->cdonly = (u8)!chan_allowed(cmd);
@@ -493,6 +526,11 @@ static void add_chan(struct pcidev *p, int no, u16 cmd, u16 ctl, u16 bm, u8 irq,
     c->no = (u8)no;
     c->native = (u8)native;
     c->owned = (u8)(plat_mode == PM_VXD && !c->cdonly);
+    c->taken = (u8)take;
+    if (take) {
+        c->cdonly = 0;
+        c->owned = 1;
+    }
     /* Plug and Play: a compatibility channel carries the BIOS disks, which the BIOS (real-mode
        INT 13h until the I/O Supervisor hands the drive to our port driver) may drive with
        interrupts: its interrupt enable is left alone, our commands are polled anyway */
@@ -590,9 +628,44 @@ void ide_claim(void)
 void ide_shutdown(void)
 {
     int i, k;
-    for (i = 0; i < nchan; i++)
+    for (i = 0; i < nchan; i++) {
         for (k = 0; k < 2; k++)
             if (chans[i]->owned && chans[i]->dev[k] && !chans[i]->dev[k]->atapi) ide_flush(&chans[i]->dev[k]->bd);
+        /* /FASTIDE: the BIOS gets its channel back with interrupts on, as it left it */
+        if (chans[i]->taken) outb(chans[i]->ctl, 0);
+    }
+}
+
+/* /FASTIDE, after the BIOS drives were offered to BlockDev: a taken channel with a BIOS disk
+   that did not get 32-bit disk access (no unique MBR, geometry, BlockDev refused) goes back
+   to the BIOS, which still drives that disk with interrupts; so does one with nothing served */
+void ide_fastdisk_done(void)
+{
+    int i, k;
+    for (i = 0; i < nchan; i++) {
+        struct ide_chan *c = chans[i];
+        int keep = 0;
+        if (!c->taken) continue;
+        /* the DOS CD driver drives the CD on the channel in V86 mode: not shared, the
+           channel stays the BIOS's */
+        for (k = 0; k < 2 && !c->atapi; k++) {
+            struct ide_dev *d = c->dev[k];
+            if (!d || d->atapi) continue;
+            if (d->bd.fd) keep = 1;
+            else if (d->bd.shared) { keep = 0; break; }
+        }
+        if (keep) {
+            chan_irq_back(c);
+            kprintf("ide: channel %04x: 32-bit disk access (shared with the BIOS)\n", c->cmd);
+            continue;
+        }
+        for (k = 0; k < 2; k++)
+            if (c->dev[k] && !c->dev[k]->atapi) blk_unregister(&c->dev[k]->bd);
+        c->owned = 0;
+        c->taken = 0;
+        outb(c->ctl, 0);
+        kprintf("ide: channel %04x back to the BIOS\n", c->cmd);
+    }
 }
 
 void ide_resume(void)

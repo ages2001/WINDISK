@@ -268,7 +268,8 @@ int core_init(struct core_params *p)
         ide_claim();
     }
     core_flags |= CF_DISK;
-    if (plat_mode == PM_DOS && blk_count()) cb->flags |= CBF_HAVEDISK;
+    /* /FASTIDE: resident for the VxD even with no disk of its own in DOS */
+    if (plat_mode == PM_DOS && (blk_count() || (cb->opts2 & OPT2_FASTIDE))) cb->flags |= CBF_HAVEDISK;
 #elif defined(WIN_AUDIO)
     if (p->flags & CPF_PNP) {
         aeng_init();
@@ -675,6 +676,7 @@ int core_api(struct winapireq *r)
         in->firstdrive = cb->firstdrive;
 #if defined(WIN_DISK) || defined(WIN_USB)
         in->ncd = (u8)cd_count();
+        in->caps |= WINI_CDLOOKUP;
 #endif
         in->poolfree = pool_free_bytes();
         in->uptime_ms = plat_ms() - start_ms;
@@ -701,6 +703,8 @@ int core_api(struct winapireq *r)
             if (usb_pending()) usb_settle(3000);
         }
 #endif
+        /* the DOS CD drive is ours: the VxD may keep /FASTIDE channels with CD drives */
+        if (plat_mode == PM_DOS) cb->flags |= CBF_WINCD;
         cd_dos_request(buf);
         return WINE_OK;
 #endif

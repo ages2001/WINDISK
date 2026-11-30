@@ -77,6 +77,7 @@ struct winunit {                 /* 64 bytes */
 #define CBF_FWREQ       0x8000  /* WINAUDIO: the core asks for firmware files (wincb fw table) */
 #define CBF_QUIET       0x00010000UL    /* /Q: only error messages on the screen at the start */
 #define CBF_WINSTD      0x00020000UL    /* Windows standard mode runs (INT 2Fh 1605h / 1606h, DX bit 0) */
+#define CBF_WINCD       0x00040000UL    /* WINCD.SYS serves MSCDEX (its requests came in DOS mode) */
 
 /* WINAUDIO: firmware files of the Intel audio DSP, loaded into XMS by WINAUDIO.SYS from its
    directory before the core starts the sound devices; the table takes the place of the
@@ -140,6 +141,7 @@ struct winfw {
 #define OPT2_NORELOC    0x0040  /* /NORELOC  : no relocation pass at the start; a BAR above 4G is moved when its driver starts */
 #define OPT2_ALL4G      0x0800  /* /ALL4G    : the relocation pass moves every device and bridge window, not only WINDRV's */
 #define OPT2_NOPS2      0x0400  /* /NOPS2    : (WINUSB) leave the PS/2 mouse to Windows / the BIOS in 386 enhanced mode */
+#define OPT2_FASTIDE    0x1000  /* /FASTIDE  : (WINDISK) IDE only in Windows 386 enhanced mode: the BIOS disks' channels, for 32-bit disk access */
 #define OPT2_NOTP       0x1000  /* /NOTP     : (WINUSB) PS/2 touchpads stay in their mouse mode, no SMBus touchpads */
 #define OPT2_NOSMB      0x2000  /* /NOSMB    : (WINUSB) touchpads on PS/2 only, not on SMBus */
 #define OPT2_NOTPVOL    0x4000  /* /NOTPVOL  : (WINAUDIO) leave the ThinkPad volume / mute switch alone */
@@ -520,6 +522,9 @@ struct winauddev {               /* 64 bytes */
     char           name[48];
 };
 
+#define WINI_CDLOOKUP   0x01    /* the VxD has svc_cd_lookup (WINDISK service 6, WINUSB 13): call
+                                   it only when this is set, an unknown service is fatal */
+
 struct wininfo {                 /* WINF_INFO */
     unsigned short version;
     unsigned short mode;        /* 1 DOS core, 2 VxD */
@@ -530,7 +535,8 @@ struct wininfo {                 /* WINF_INFO */
     unsigned char  nhc;
     unsigned char  nusbdev;
     unsigned char  ncd;         /* CD/DVD drives (WINDISK: DOS CD-ROM device units) */
-    unsigned char  rsv[2];
+    unsigned char  caps;        /* WINI_*: what this build offers (0 in 1.2) */
+    unsigned char  rsv;
     unsigned long  poolfree;
     unsigned long  uptime_ms;
     char           build[32];

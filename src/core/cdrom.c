@@ -108,7 +108,7 @@ static int read_capacity(struct cdrom *cd)
 static int cd_ready(struct cdrom *cd, int force)
 {
     u8 c[12];
-    int i, r = -1;
+    int i, r = -1, round;
     u32 now = plat_ms();
     if (!force && cd->media && now - cd->checked < 1000) return 0;
     /* no medium: asked again within half a second (Windows asks every drive at once when a
@@ -116,9 +116,15 @@ static int cd_ready(struct cdrom *cd, int force)
     if (!force && !cd->media && cd->checked && now - cd->checked < 500) return -2;
     cd->checked = now;
     memset(c, 0, sizeof(c));
-    for (i = 0; i < 4; i++) {
-        r = cmd(cd, c, NULL, 0, 5000);        /* TEST UNIT READY */
-        if (r != 1 || cd->key != 0x06) break;
+    for (round = 0; round < 2; round++) {
+        int had = cd->media;
+        for (i = 0; i < 4; i++) {
+            r = cmd(cd, c, NULL, 0, 5000);    /* TEST UNIT READY */
+            if (r != 1 || cd->key != 0x06) break;
+        }
+        /* a disc swapped since the last look: the drive reports the tray cycle in order, no
+           medium, then unit attention, then ready; ask again before taking the disc as gone */
+        if (!(r == 1 && cd->key == 0x02 && cd->asc == 0x3A && (had || cd->changed))) break;
     }
     if (r) {
         /* a medium is gone when the drive says so (NOT READY, medium not present) or after a
