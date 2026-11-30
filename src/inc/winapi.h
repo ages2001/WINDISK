@@ -77,6 +77,7 @@ struct winunit {                 /* 64 bytes */
 #define CBF_FWREQ       0x8000  /* WINAUDIO: the core asks for firmware files (wincb fw table) */
 #define CBF_QUIET       0x00010000UL    /* /Q: only error messages on the screen at the start */
 #define CBF_WINSTD      0x00020000UL    /* Windows standard mode runs (INT 2Fh 1605h / 1606h, DX bit 0) */
+#define CBF_WINCD       0x00040000UL    /* WINCD.SYS serves MSCDEX (its requests came in DOS mode) */
 
 /* WINAUDIO: firmware files of the Intel audio DSP, loaded into XMS by WINAUDIO.SYS from its
    directory before the core starts the sound devices; the table takes the place of the

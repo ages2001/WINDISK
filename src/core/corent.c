@@ -702,6 +702,8 @@ int core_api(struct winapireq *r)
             if (usb_pending()) usb_settle(3000);
         }
 #endif
+        /* the DOS CD drive is ours: the VxD may keep /FASTIDE channels with CD drives */
+        if (plat_mode == PM_DOS) cb->flags |= CBF_WINCD;
         cd_dos_request(buf);
         return WINE_OK;
 #endif

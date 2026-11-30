@@ -63,6 +63,26 @@ int __cdecl svc_blk_lookup(u32 dn, u32 unit, struct pdrinfo *out)
     return 1;
 }
 
+/* CD/DVD drive n (Windows 3.x, no devnodes): 0 found, 1 no more drives, -1 core not up */
+int __cdecl svc_cd_lookup(u32 unit, struct pdrinfo *out)
+{
+    struct blkdev *d;
+    if (!vxd_core_up()) return -1;
+    d = cd_unit((int)unit);
+    if (!d) return 1;
+    memset(out, 0, sizeof(*out));
+    out->handle = (u32)d;
+    out->sectors_lo = (u32)(d->sectors * (d->ssize / 512));
+    out->sectors_hi = (u32)((d->sectors * (d->ssize / 512)) >> 32);
+    out->ssize = 2048;
+    out->removable = 1;
+    out->cdrom = 1;
+    out->present = d->present;
+    strlcpy(out->model, d->model, sizeof(out->model));
+    strlcpy(out->serial, d->serial, sizeof(out->serial));
+    return 0;
+}
+
 int __cdecl svc_blk_io(u32 h, u32 lba_lo, u32 lba_hi, u32 count, void *buf, u32 write)
 {
     struct blkdev *d = blk_valid(h);

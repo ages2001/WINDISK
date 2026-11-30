@@ -401,7 +401,7 @@ static void probe_dev(struct ide_chan *c, int slave)
     u16 *id = kmalloc_align(512, 16);
     struct ide_dev *d;
     int r = identify(c, slave, id);
-    if (r > 0 && c->taken) {                /* /FASTIDE: CD drives stay with the DOS CD driver */
+    if (r > 0 && c->taken && !(cb->flags & CBF_WINCD)) {    /* /FASTIDE: the DOS CD driver's (not WINCD) */
         c->atapi = 1;
         kfree(id);
         return;
@@ -509,13 +509,13 @@ static void add_chan(struct pcidev *p, int no, u16 cmd, u16 ctl, u16 bm, u8 irq,
     struct ide_chan *c;
     int take = 0;
     if (!cmd || !ctl || nchan >= MAXCHAN || port_claimed(cmd)) return;
-    /* /FASTIDE: the DOS driver leaves IDE alone; in Windows the VxD takes the channels for
-       32-bit disk access (as WDCTRL does: Windows then sends the BIOS drives' INT 13h calls
-       to us, the BIOS no longer touches them), its CD drives stay with the DOS CD driver */
-    if ((cb->opts2 & OPT2_FASTIDE) && !(core_flags & CF_PNP)) {
-        if (plat_mode != PM_VXD || !(core_flags & CF_FDWANT)) return;
+    /* /FASTIDE: in Windows the VxD takes the channels for 32-bit disk access (as WDCTRL
+       does: Windows then sends the BIOS drives' INT 13h calls to us). The DOS driver treats
+       IDE as without the option: the BIOS keeps its disks' channels, CD drives are used. CD
+       drives on a taken channel stay with the DOS CD driver unless that is WINCD.SYS */
+    if ((cb->opts2 & OPT2_FASTIDE) && !(core_flags & CF_PNP) && plat_mode == PM_VXD &&
+        (core_flags & CF_FDWANT))
         take = 1;
-    }
     c = kmalloc(sizeof(*c));
     /* in the VxD a channel the BIOS kept is used for its CD drives only, interrupts on */
     c->cdonly = (u8)!chan_allowed(cmd);

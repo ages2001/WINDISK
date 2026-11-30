@@ -98,6 +98,7 @@ extern _svc_blk_io
 extern _svc_blk_status
 extern _svc_cd_media
 extern _svc_cd_command
+extern _svc_cd_lookup
 %ifdef PKG_USB
 extern _svc_wb_attach, _svc_wb_list, _svc_wb_desc, _svc_wb_queue, _svc_wb_cancel, _svc_wb_frame, _svc_wb_log
 %endif
@@ -117,6 +118,8 @@ svc_table:
         dd _svc_wb_frame
         dd _svc_wb_log          ; 12: void (const char *) -> the driver log
 %endif
+        dd _svc_cd_lookup       ; last (6, WINUSB 13): int (u32 unit, struct pdrinfo *out),
+                                ; the CD/DVD drives without Plug and Play (Windows 3.x)
 svc_count equ ($ - svc_table) / 4
 %endif
 
