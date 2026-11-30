@@ -636,6 +636,7 @@ static u8 *v86p(u32 vm, u16 seg, u32 off)
 extern void __cdecl thk_int13(void);
 static struct blkdev *i13disk[8];       /* BIOS drive 80h + k -> our disk, NULL: the BIOS's */
 static u32 i13calls, i13errs;
+static u8 i13bd[2];                     /* /FASTIDE: BIOS drive 80h + k is BlockDev's (FastDisk) */
 
 /* ---- Windows 95/98/ME: the BIOS drives, read before we take the controllers over ----
    INT 13h AH=08h geometry, AH=48h size, and the DOS drives on each (block device list of
@@ -815,6 +816,8 @@ u32 __cdecl vxd_int13(u32 vm, struct crs *c)
     d = i13disk[drv - 0x80];
     if (!d && bios_scanned) d = i13_map(drv - 0x80);
     if (!d || !d->present) return 1;
+    /* /FASTIDE: classic calls of BlockDev's drives take Windows' way (see fastide_init) */
+    if (drv < 0x82 && i13bd[drv - 0x80] && ah < 0x41) return 1;
     if (!i13calls++) kprintf("vxd: first INT 13h call for BIOS drive %02x served by " I13NAME "\n", drv);
     switch (ah) {
     case 0x00: case 0x0D: case 0x10: case 0x11: case 0x0C: case 0x47:
@@ -1006,6 +1009,54 @@ void __cdecl vxd_bdcmd(struct bdd *b, struct bcb *c)
     blockdev_complete(b, c);
 }
 
+/* /FASTIDE: the BIOS drives 80h/81h on the IDE channels the VxD took, matched by MBR as for
+   BlockDev, get their extended INT 13h calls (41h-48h: LBA, as MS-DOS 7.x uses them for
+   LBA partitions) served here, through the V86 INT 13h hook of the SD card code. Windows'
+   INT13 device translates only the classic calls (00h-1Ah) for BlockDev and fails the
+   others with error 01h, so with an LBA partition no disk access would work at all.
+   The classic calls of a drive BlockDev took go on down the V86 INT 13h chain: IFSMGR
+   watches it to learn where each DOS drive lies (needed for 32-bit file access), and from
+   Init_Complete on BlockDev's callback below IO.SYS sends them to us as FastDisk commands.
+   Before that the BIOS still drives the channel: ide.c turns its interrupts back on after
+   each of our commands. */
+static int i13hooked;
+static void fastide_init(void)
+{
+    u8 *mbr;
+    int i, k, n = blk_count(), any = 0;
+    if (!(cb->opts2 & OPT2_FASTIDE) || !(core_flags & CF_FDWANT)) return;
+    mbr = kmalloc_align(512, 512);
+    if (!mbr) return;
+    for (k = 0; k < 2 && k < cb->nbios; k++) {
+        struct blkdev *hit = NULL;
+        int hits = 0;
+        if (!cb->biosgeom[k].heads || !cb->biosgeom[k].spt) continue;
+        for (i = 0; i < n; i++) {
+            struct blkdev *d = blk_get(i);
+            if (d->kind != DK_IDE || d->removable || d->ssize != 512) continue;
+            if (blk_read_abs(d, 0, 1, mbr)) continue;
+            if (crc32(0, mbr, 512) == cb->biosmbr[k]) {
+                hit = d;
+                hits++;
+            }
+        }
+        if (hits != 1) continue;
+        i13disk[k] = hit;
+        hit->fd = 1;
+        any = 1;
+        kprintf("vxd: BIOS drive %02x (%s): INT 13h served by WINDISK (/FASTIDE)\n", 0x80 + k, hit->model);
+    }
+    kfree(mbr);
+    if (!any) return;
+    if (vmm_hook_v86_int(0x13, (void *)thk_int13)) {
+        kprintf("vxd: INT 13h hook refused, the BIOS keeps its drives\n");
+        for (k = 0; k < 2; k++)
+            if (i13disk[k] && i13disk[k]->kind == DK_IDE) { i13disk[k]->fd = 0; i13disk[k] = NULL; }
+        return;
+    }
+    i13hooked = 1;
+}
+
 static void fastdisk_init(void)
 {
     u8 *mbr;
@@ -1063,11 +1114,13 @@ static void fastdisk_init(void)
         b->d = hit;
         if (blockdev_register(b))
             kprintf("vxd: BlockDev refused BIOS drive %02x (another 32-bit disk driver?)\n", 0x80 + k);
-        else
+        else if ((hit->fd = 1) != 0 && (i13bd[k] = 1) != 0)
             kprintf("vxd: 32-bit disk access for BIOS drive %02x: %s, %u/%u/%u\n", 0x80 + k, hit->model,
                     g->cyls, g->heads, g->spt);
     }
     kfree(mbr);
+    fastide_init();
+    ide_fastdisk_done();
 }
 static void int13_init(void)
 {
@@ -1096,7 +1149,7 @@ static void int13_init(void)
         kprintf("vxd: BIOS drive %02x (%s): disk transfers by WINDISK\n", 0x80 + hit, d->model);
     }
     kfree(mbr);
-    if (any && vmm_hook_v86_int(0x13, (void *)thk_int13)) {
+    if (any && !i13hooked && vmm_hook_v86_int(0x13, (void *)thk_int13)) {
         kprintf("vxd: INT 13h hook refused, the BIOS keeps its drives\n");
         memset(i13disk, 0, sizeof(i13disk));
     }
@@ -1552,6 +1605,11 @@ static void core_start(u32 vm, struct crs *c, int pnp)
     p.cb_lin = (u32)cb;
     p.mode = PM_VXD;
     if (pnp) p.flags = CPF_PNP;
+#ifdef WIN_DISK
+    /* /FASTIDE takes the BIOS drives' IDE channels only when BlockDev will get them */
+    if (!pnp && vmm_version() >= 0x030A && profile_ok() && vmm_profile_bool("32BitDiskAccess", 0))
+        core_flags |= CF_FDWANT;
+#endif
 #ifdef WIN_USB
     wdm_setup();
 #endif

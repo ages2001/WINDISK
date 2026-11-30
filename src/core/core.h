@@ -165,6 +165,7 @@ struct blkdev {
     u8 present;
     u8 wprot;
     u8 shared;          /* also used by BIOS INT 13h */
+    u8 fd;              /* VxD: serves a BIOS drive through BlockDev (32-bit disk access) */
     u8 index;
     u16 owner;          /* USB device id of a USB disk, 0 otherwise */
     u8 cdrom;           /* CD/DVD drive (cdrom.c): no drive letters, DOS CD-ROM device */
@@ -241,6 +242,7 @@ int ide_probe(struct pcidev *p);
 void ide_probe_legacy(int all);
 void ide_claim(void);
 void ide_shutdown(void);
+void ide_fastdisk_done(void);  /* /FASTIDE: channels whose BIOS disks did not get BlockDev go back */
 void ide_resume(void);
 int nvme_probe(struct pcidev *p);
 void ahci_shutdown(void);
@@ -281,6 +283,7 @@ extern u32 core_flags;
 #define CF_AUDIO    0x0200
 #define CF_I2C      0x0400
 #define CF_PNP      0x0800          /* Windows 95/98/ME: controllers come from the Configuration Manager */
+#define CF_FDWANT   0x1000          /* VxD: 32-bit disk access (BlockDev) will be offered for the BIOS drives */
 
 int core_init(struct core_params *p);
 #define CPF_PNP 1                   /* core_params.flags: controllers come from core_pnp_start */
