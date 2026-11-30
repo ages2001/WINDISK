@@ -249,8 +249,9 @@ device=*int13
   into BlockDev commands; for a drive owned by a FastDisk driver it answers 41h–48h itself
   with error 01h. MS-DOS 7.x reads LBA partitions (types 0Ch, 0Eh, 0Fh) only with 42h / 43h,
   so with any FastDisk driver alone such a disk becomes unreadable once Windows has started
-  ("Cannot find or load required file KRNL386.EXE"). With `/FASTIDE` the VxD serves the
-  extended calls of its BIOS drives itself (its V86 INT 13h hook) and lets the classic calls
+  ("Cannot find or load required file KRNL386.EXE"; WINDISK 1.2 on an AHCI boot disk too).
+  WINDISK.386 serves the extended calls of the BIOS drives it gave to BlockDev (IDE with
+  `/FASTIDE`, AHCI, NVMe) itself, through its V86 INT 13h hook, and lets the classic calls
   go down the V86 chain: IO.SYS → BlockDev → WINDISK. IFSMGR (32-bit file access) learns
   where each DOS drive lies by watching that chain (CHS boot-sector reads), so VFAT.386 can
   mount a CHS FAT16 drive (it also needs a permanent swap file: IFSMGR does not mount a
