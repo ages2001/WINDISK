@@ -676,6 +676,7 @@ int core_api(struct winapireq *r)
         in->firstdrive = cb->firstdrive;
 #if defined(WIN_DISK) || defined(WIN_USB)
         in->ncd = (u8)cd_count();
+        in->caps |= WINI_CDLOOKUP;
 #endif
         in->poolfree = pool_free_bytes();
         in->uptime_ms = plat_ms() - start_ms;

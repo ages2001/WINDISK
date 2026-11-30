@@ -522,6 +522,9 @@ struct winauddev {               /* 64 bytes */
     char           name[48];
 };
 
+#define WINI_CDLOOKUP   0x01    /* the VxD has svc_cd_lookup (WINDISK service 6, WINUSB 13): call
+                                   it only when this is set, an unknown service is fatal */
+
 struct wininfo {                 /* WINF_INFO */
     unsigned short version;
     unsigned short mode;        /* 1 DOS core, 2 VxD */
@@ -532,7 +535,8 @@ struct wininfo {                 /* WINF_INFO */
     unsigned char  nhc;
     unsigned char  nusbdev;
     unsigned char  ncd;         /* CD/DVD drives (WINDISK: DOS CD-ROM device units) */
-    unsigned char  rsv[2];
+    unsigned char  caps;        /* WINI_*: what this build offers (0 in 1.2) */
+    unsigned char  rsv;
     unsigned long  poolfree;
     unsigned long  uptime_ms;
     char           build[32];
