@@ -383,7 +383,22 @@ static void probe_dev(struct ide_chan *c, int slave)
     int r = identify(c, slave, id);
     if (r > 0) {
         /* ATAPI: CD/DVD drives (peripheral type 5 in word 0) */
-        if (identify_packet(c, slave, id) == 0 && ((id[0] >> 8) & 0x1F) == 5) {
+        int type = identify_packet(c, slave, id) == 0 ? (id[0] >> 8) & 0x1F : -1;
+        /* ATAPI direct-access drives with removable media (LS-120, ZIP): Windows 9x only (the
+           BIOS serves them in DOS), and not on a channel the BIOS keeps */
+        if (type == 0 && (id[0] & 0x80) && plat_mode == PM_VXD && !c->cdonly) {
+            char model[41], serial[21];
+            d = kmalloc(sizeof(*d));
+            d->ch = c;
+            d->slave = (u8)slave;
+            d->atapi = 1;
+            trim_ata_string(model, id + 27, 20);
+            trim_ata_string(serial, id + 10, 10);
+            kprintf("ide: %s %04x %s: %s (ATAPI removable disk)\n", c->native ? "native" : "legacy", c->cmd,
+                    slave ? "slave" : "master", model);
+            c->dev[slave] = d;
+            rd_register(model, serial, DK_IDE, ((u32)c->cmd << 16) | (u32)slave, atapi_packet, d);
+        } else if (type == 5) {
             char model[41], serial[21];
             d = kmalloc(sizeof(*d));
             d->ch = c;
@@ -529,6 +544,30 @@ int ide_probe(struct pcidev *p)
         add_chan(p, 1, (u16)pci_bar_io(p, 2), b ? (u16)(b + 2) : 0, bm ? (u16)(bm + 8) : 0, p->irq, 1);
     } else {
         add_chan(p, 1, 0x170, 0x376, bm ? (u16)(bm + 8) : 0, 15, 0);
+    }
+    return 0;
+}
+
+/* VIA VT6421 (1106:3249, RAID class): three taskfile ports, SATA at BAR0 and BAR1, parallel
+   ATA at BAR2. Each 16-byte BAR holds a port's command block with its control block 8 bytes
+   in (device control at +0Ah); BAR4 holds 8 bytes of bus master registers per port in that
+   order (Linux sata_via vt6421_init_addrs). BAR5 has the SATA status registers, unused here. */
+int is_vt6421(struct pcidev *p)
+{
+    return p->vendor == 0x1106 && p->device == 0x3249;
+}
+
+int ide_probe_vt6421(struct pcidev *p)
+{
+    u16 bm, b;
+    int port;
+    pci_enable(p, 0, 1, 1);
+    bm = (u16)pci_bar_io(p, 4);
+    kprintf("ide: %02x:%02x.%u %04x:%04x VIA VT6421, 2 SATA + 1 PATA port(s)%s\n", p->bus, p->dev, p->fn,
+            p->vendor, p->device, bm ? ", bus master" : "");
+    for (port = 0; port < 3; port++) {
+        b = (u16)pci_bar_io(p, port);
+        add_chan(p, port, b, b ? (u16)(b + 0x0A) : 0, bm ? (u16)(bm + port * 8) : 0, p->irq, 1);
     }
     return 0;
 }

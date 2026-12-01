@@ -28,7 +28,7 @@ FWSRC=$SRC/firmware
 [ -d $FWSRC ] || FWSRC=$SRC/../firmware
 
 COMMON="winlib pci acpi blk corent"
-DISKSRC="ide ahci nvme cdrom sdhci"
+DISKSRC="ide ahci nvme cdrom rmdisk sdhci"
 USBSRC="usb usbwdm uhci ohci ehci xhci hub hid ptp ps2tp kbc smbtp i2c dwi2c gpio msc uaudio uvc aeng synth nvme nhi tbt icm pcihp cdrom"
 AUDSRC="aeng synth sbemu opl3 hda afunc ac97 es137x emu10k dsp dspipc4 dspipc3 dspdev dspcdc dspsst nhlt dwi2c sdw sdwlnk sdwstm sdwadv sdwrt71 sdwrt7l sdwamp sdwcs sdwmisc gpio cdces16 cdces26 cdcrt82 cdcrt10 cdcrt56 cdcrt63 cdcmax cdcda72 cdcnau cdccs42 cdctas cdcssm cdccx72 cdcm90 cdcrt86"
 

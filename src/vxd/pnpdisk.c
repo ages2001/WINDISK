@@ -95,6 +95,10 @@ const char *pkg_desc(u32 bdf)
         ksnprintf(buf, sizeof(buf), "WINDISK %s%s%s SATA AHCI Controller", v, chip[0] ? " " : "", chip);
         return buf;
     case 0x0104:
+        if (vid == 0x1106 && dev == 0x3249) {
+            ksnprintf(buf, sizeof(buf), "WINDISK VIA VT6421 SATA/IDE Controller (2 SATA + 1 PATA)");
+            return buf;
+        }
         ksnprintf(buf, sizeof(buf), "WINDISK %s%s%s SATA Controller (RAID mode, as AHCI)", v, chip[0] ? " " : "", chip);
         return buf;
     case 0x0108:
@@ -228,7 +232,7 @@ void pkg_sync(void)
         struct blkdev *d = blk_get(i);
         struct diskview *x = &v[n];
         int chan = 0, native = 0;
-        if (!d->present && !d->cdrom) continue;
+        if (!d->present && !d->cdrom && !d->rmdisk) continue;
         memset(x, 0, sizeof(*x));
         x->key = d->key;
         x->key2 = d->key2;
