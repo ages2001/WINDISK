@@ -533,6 +533,30 @@ int ide_probe(struct pcidev *p)
     return 0;
 }
 
+/* VIA VT6421 (1106:3249, RAID class): three taskfile ports, SATA at BAR0 and BAR1, parallel
+   ATA at BAR2. Each 16-byte BAR holds a port's command block with its control block 8 bytes
+   in (device control at +0Ah); BAR4 holds 8 bytes of bus master registers per port in that
+   order (Linux sata_via vt6421_init_addrs). BAR5 has the SATA status registers, unused here. */
+int is_vt6421(struct pcidev *p)
+{
+    return p->vendor == 0x1106 && p->device == 0x3249;
+}
+
+int ide_probe_vt6421(struct pcidev *p)
+{
+    u16 bm, b;
+    int port;
+    pci_enable(p, 0, 1, 1);
+    bm = (u16)pci_bar_io(p, 4);
+    kprintf("ide: %02x:%02x.%u %04x:%04x VIA VT6421, 2 SATA + 1 PATA port(s)%s\n", p->bus, p->dev, p->fn,
+            p->vendor, p->device, bm ? ", bus master" : "");
+    for (port = 0; port < 3; port++) {
+        b = (u16)pci_bar_io(p, port);
+        add_chan(p, port, b, b ? (u16)(b + 0x0A) : 0, bm ? (u16)(bm + port * 8) : 0, p->irq, 1);
+    }
+    return 0;
+}
+
 /* ISA / VLB controllers without a PCI function: the compatibility ports, and with /ISA
    the third and fourth channel */
 void ide_probe_legacy(int all)

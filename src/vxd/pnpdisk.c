@@ -95,6 +95,10 @@ const char *pkg_desc(u32 bdf)
         ksnprintf(buf, sizeof(buf), "WINDISK %s%s%s SATA AHCI Controller", v, chip[0] ? " " : "", chip);
         return buf;
     case 0x0104:
+        if (vid == 0x1106 && dev == 0x3249) {
+            ksnprintf(buf, sizeof(buf), "WINDISK VIA VT6421 SATA/IDE Controller (2 SATA + 1 PATA)");
+            return buf;
+        }
         ksnprintf(buf, sizeof(buf), "WINDISK %s%s%s SATA Controller (RAID mode, as AHCI)", v, chip[0] ? " " : "", chip);
         return buf;
     case 0x0108:

@@ -238,6 +238,8 @@ struct sdinfo {                     /* sd_slot_info: one slot of an SD host cont
 int sd_slots(void);
 int sd_slot_info(int i, struct sdinfo *o);
 int ide_probe(struct pcidev *p);
+int is_vt6421(struct pcidev *p);
+int ide_probe_vt6421(struct pcidev *p);
 void ide_probe_legacy(int all);
 void ide_claim(void);
 void ide_shutdown(void);

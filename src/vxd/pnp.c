@@ -67,11 +67,37 @@ const char *pnp_findstr(const char *s, const char *key)
 }
 
 /* PCI\VEN_8086&DEV_7020&...\BUS_00&DEV_01&FUNC_02 -> bus << 8 | dev << 3 | fn */
+/* Windows 98 names a function behind a PCI-to-PCI bridge by its path instead of BUS_xx&DEV_xx&
+   FUNC_xx: hex bytes after the last backslash, the function's devfn first, then the devfn of
+   each bridge above it, the root bus number last (04:00.0 behind 00:1B.4 is "00DC00", 05:00.0
+   behind it "0000DC00"). The bus numbers come from the bridges' secondary bus registers. */
+static int parse_pci_path(const char *id, u32 *bdf)
+{
+    const char *t = id, *q;
+    int n, i, bus, devfn;
+    for (q = id; *q; q++)
+        if (*q == '\\') t = q + 1;
+    for (n = 0; t[n]; n++)
+        if (!((t[n] >= '0' && t[n] <= '9') || (t[n] >= 'A' && t[n] <= 'F') || (t[n] >= 'a' && t[n] <= 'f')))
+            return -1;
+    if (n < 4 || (n & 1) || n > 16) return -1;
+    bus = (int)pnp_hexval(t + n - 2, 2);
+    for (i = n - 4; i > 0; i -= 2) {        /* the bridges, from the root bus down */
+        devfn = (int)pnp_hexval(t + i, 2);
+        if (((pci_rd32(bus, devfn >> 3, devfn & 7, 0x0C) >> 16) & 0x7F) != 1) return -1;
+        bus = (int)((pci_rd32(bus, devfn >> 3, devfn & 7, 0x18) >> 8) & 0xFF);
+    }
+    devfn = (int)pnp_hexval(t, 2);
+    if ((pci_rd32(bus, devfn >> 3, devfn & 7, 0) & 0xFFFF) == 0xFFFF) return -1;
+    *bdf = ((u32)bus << 8) | (u32)devfn;
+    return 0;
+}
+
 static int parse_pci_id(const char *id, u32 *bdf)
 {
     const char *b = pnp_findstr(id, "BUS_"), *d = pnp_findstr(id, "\\BUS_"), *f = pnp_findstr(id, "FUNC_");
     const char *dv;
-    if (!b || !f || !d) return -1;
+    if (!b || !f || !d) return parse_pci_path(id, bdf);
     dv = pnp_findstr(d, "&DEV_");
     if (!dv) return -1;
     *bdf = (pnp_hexval(b, 2) << 8) | (pnp_hexval(dv, 2) << 3) | pnp_hexval(f, 2);

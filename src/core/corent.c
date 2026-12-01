@@ -253,6 +253,7 @@ int core_init(struct core_params *p)
             ide_probe(d);
             nide++;
         }
+        if (is_vt6421(d) && !(cb->opts & OPT_NOIDE)) ide_probe_vt6421(d);
         if (is_ahci(d) && !(cb->opts & OPT_NOAHCI) && ahci_probe(d) == 0) nahci++;
         if (d->sub == 8 && d->prog == 2 && !(cb->opts & OPT_NONVME)) {
             nvme_probe(d);
@@ -425,6 +426,8 @@ int core_pnp_start(const u32 *bdfs, int n)
         if (d->cls != 1) continue;
         if (d->sub == 1) {
             if (!(cb->opts & OPT_NOIDE) && ide_probe(d) == 0) started++;
+        } else if (is_vt6421(d)) {
+            if (!(cb->opts & OPT_NOIDE) && ide_probe_vt6421(d) == 0) started++;
         } else if (is_ahci(d)) {
             if (!(cb->opts & OPT_NOAHCI) && ahci_probe(d) == 0) started++;
         } else if (d->sub == 8 && d->prog == 2 && !(cb->opts & OPT_NONVME)) {
