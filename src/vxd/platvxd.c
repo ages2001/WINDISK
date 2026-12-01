@@ -651,6 +651,7 @@ static struct biosunit {
     u8 bpb[I13_MAXBPB][25];
 } bunit[8];
 static int bios_scanned, i13_hooked;
+static int bios_nfd = -1;       /* floppy drives in the BIOS equipment word */
 
 /* BIOS floppy drives 00h / 01h that the BIOS made of an ATAPI removable disk (SeaBIOS of
    ReBIOS: floppy_a / floppy_b, an LS-120 or ZIP as A: / B:). The BIOS keeps their disk
@@ -683,8 +684,22 @@ static struct blkdev *fd_map(int k)
 int vxd_bios_floppy(struct blkdev *d)
 {
     int k;
+    extern int vxd_fdmode;
     for (k = 0; k < 2; k++)
         if (fd_map(k) == d && d) return k + 1;
+    /* /FD:1 and a BIOS without floppy drives (SeaBIOS emulates no floppy drive of an LS-120
+       with a 120 MB disk in it): DOS made a phantom A: of its own, the real-mode mapper keeps
+       it in Windows. The first removable disk takes that letter (8: no BIOS drive behind it) */
+    if (d && vxd_fdmode == 1 && bios_nfd == 0 && fdu[0].letters) {
+        for (k = 0; k < blk_count(); k++) {
+            struct blkdev *e = blk_get(k);
+            if (e && e->rmdisk) {
+                if (e != d) break;
+                kprintf("vxd: no BIOS floppy drive, %s takes the DOS drive A:\n", d->model);
+                return 8 | 1;
+            }
+        }
+    }
     return 0;
 }
 
@@ -783,24 +798,39 @@ static void bios_scan(void)
     {
         u16 eq = *(u16 *)v86p(vm, 0x40, 0x10);
         int nfd = (eq & 1) ? ((eq >> 6) & 3) + 1 : 0;
+        bios_nfd = nfd;
         for (k = 0; k < nfd && k < 2; k++) {
             u8 *p;
-            c->eax = 0x4100;
-            c->ebx = 0x55AA;
-            c->edx = k;
-            c->eflags &= ~1UL;
-            vmm_exec_int(0x13, c);
-            if ((c->eflags & 1) || (u16)c->ebx != 0xAA55 || !(c->ecx & 1)) continue;
+            int tries;
+            /* a medium changed since the last call answers the first call with an error
+               (06h, change line): ask again */
+            for (tries = 0; tries < 3; tries++) {
+                c->eax = 0x4100;
+                c->ebx = 0x55AA;
+                c->edx = k;
+                c->eflags &= ~1UL;
+                vmm_exec_int(0x13, c);
+                if (!(c->eflags & 1) && (u16)c->ebx == 0xAA55) break;
+            }
+            if ((c->eflags & 1) || (u16)c->ebx != 0xAA55 || !(c->ecx & 1)) {
+                kprintf("vxd: BIOS floppy drive %02x: no EDD (ax %04x, cx %04x)\n", k, (u16)c->eax, (u16)c->ecx);
+                continue;
+            }
             c->esp = (c->esp & 0xFFFF0000UL) | ((c->esp - 0x60) & 0xFFFF);
             p = v86p(vm, c->ss, c->esp);
-            memset(p, 0, 0x60);
-            *(u16 *)p = 0x42;
-            c->ds = c->ss;
-            c->esi = c->esp & 0xFFFF;
-            c->eax = 0x4800;
-            c->edx = k;
-            c->eflags &= ~1UL;
-            vmm_exec_int(0x13, c);
+            for (tries = 0; tries < 3; tries++) {
+                memset(p, 0, 0x60);
+                *(u16 *)p = 0x42;
+                c->ds = c->ss;
+                c->esi = c->esp & 0xFFFF;
+                c->eax = 0x4800;
+                c->edx = k;
+                c->eflags &= ~1UL;
+                vmm_exec_int(0x13, c);
+                if (!(c->eflags & 1)) break;
+            }
+            if (c->eflags & 1)
+                kprintf("vxd: BIOS floppy drive %02x: no drive parameters (ax %04x)\n", k, (u16)c->eax);
             if (!(c->eflags & 1) && *(u16 *)p >= 0x1E) {
                 u32 dp = *(u32 *)(p + 0x1A);
                 if (dp && dp != 0xFFFFFFFFUL) {

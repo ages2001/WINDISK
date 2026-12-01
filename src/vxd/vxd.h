@@ -131,7 +131,7 @@ int vxd_core_up(void);
 struct blkdev;
 int vxd_bios_unit(struct blkdev *d);     /* BIOS INT 13h drive of a disk (Windows 9x), 0 none */
 u32 vxd_bios_letters(int unit);
-int vxd_bios_floppy(struct blkdev *d);   /* BIOS floppy drive 00h + 1 / 01h + 1 of a removable ATAPI disk, 0 none */
+int vxd_bios_floppy(struct blkdev *d);   /* BIOS floppy drive 00h + 1 / 01h + 1 of a removable ATAPI disk, 0 none; | 8: DOS phantom drive, no BIOS drive */
 u32 vxd_floppy_letters(int unit);
 int pnp_shutting_down(void);            /* Windows 9x shuts down (CONFIG_PRESHUTDOWN seen) */         /* DOS drives of BIOS drive unit (bit 0 A:) */
 void vxd_core_start_pnp(void);                  /* start the core in Plug and Play mode */

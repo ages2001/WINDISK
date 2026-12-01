@@ -134,7 +134,7 @@ struct pdrinfo {                /* VxD service 1 */
     char model[41];
     char serial[21];
     u8 bios;                    /* BIOS INT 13h drive of the disk, 0 none */
-    u8 fdunit;                  /* BIOS floppy drive 00h + 1 / 01h + 1 (removable ATAPI disk), 0 none */
+    u8 fdunit;                  /* BIOS floppy drive 00h + 1 / 01h + 1 (removable ATAPI disk), 0 none; | 8: DOS phantom, no BIOS drive; bits 4-7 /FD mode */
     u32 letters;                    /* its DOS drives (bit 0 A:), from IO.SYS at the start */
 };
 #pragma pack(pop)
@@ -509,12 +509,12 @@ static void aer_inquiry(struct aep_dcb *a)
         /* a BIOS floppy drive (/FD:0, the default): it stays with the real-mode mapper,
            whose INT 13h calls the VxD serves; a DCB of ours would give the medium a second
            drive letter */
-        dbghex("pdr: removable disk is BIOS floppy drive, real-mode mapper keeps it: ", (info.fdunit & 15) - 1);
+        dbghex("pdr: removable disk is BIOS floppy drive, real-mode mapper keeps it: ", (info.fdunit & 7) - 1);
         a->hdr.result = AEP_NO_MORE_DEVICES;
         return;
     }
     if (info.cdrom == 2) {
-        u8 fdmode = (u8)(info.fdunit >> 4), fd = (u8)(info.fdunit & 15);
+        u8 fdmode = (u8)(info.fdunit >> 4), fd = (u8)(info.fdunit & 7), phantom = (u8)(info.fdunit & 8);
         u32 n = info.sectors_lo ? info.sectors_lo : 2880;
         /* ATAPI removable disk (LS-120, ZIP): a disk with removable media, as USB disks
            are (a SCSI disk DCB made Windows 98 fail at the start). Lock, eject and the
@@ -535,17 +535,19 @@ static void aer_inquiry(struct aep_dcb *a)
         if (fd && fdmode != 3) {
             /* /FD:1, /FD:2: the BIOS floppy drive A: / B: of the drive, the I/O Supervisor
                takes its real-mode drive letter over. /FD:3: a drive of its own */
-            d->device_flags |= DCB_DEV_INT13_DRIVE;
-            d->bdd_int13 = (u8)(fd - 1);
-            d->bdd_flags |= DCB_DEV_INT13_DRIVE;
-            d->unit_number = (u8)(fd - 1);
+            if (!phantom) {             /* a DOS phantom drive has no BIOS drive behind it */
+                d->device_flags |= DCB_DEV_INT13_DRIVE;
+                d->bdd_int13 = (u8)(fd - 1);
+                d->bdd_flags |= DCB_DEV_INT13_DRIVE;
+                d->unit_number = (u8)(fd - 1);
+            }
             /* /FD:1: a floppy DCB as ESDI_506 gives its LS-120 (MKELS120.VXD takes type 0 or
                0Ah): the I/O Supervisor hands only floppy DCBs the letters A: and B: */
             if (fdmode == 1) {
                 d->device_type = DCB_type_floppy;
                 take_floppy = (u8)(fd - 1);
             }
-            dbghex("pdr: removable disk is BIOS floppy drive, mode ", ((u32)fdmode << 8) | (fd - 1));
+            dbghex("pdr: removable disk is BIOS floppy drive, mode ", ((u32)fdmode << 8) | (phantom ? 0x80 : 0) | (fd - 1));
         }
         d->inquiry_flags[0] = d->device_type;  /* the I/O Supervisor takes the type from here */
         d->inquiry_flags[1] = 0x80;

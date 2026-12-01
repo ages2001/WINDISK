@@ -61,7 +61,7 @@ int __cdecl svc_blk_lookup(u32 dn, u32 unit, struct pdrinfo *out)
             out->fdunit = (u8)vxd_bios_floppy(d);
             if (out->fdunit) {
                 extern int vxd_fdmode;
-                out->letters = vxd_floppy_letters(out->fdunit - 1);
+                out->letters = vxd_floppy_letters((out->fdunit & 7) - 1);
                 out->fdunit |= (u8)(vxd_fdmode << 4);       /* the port driver's way with it */
             }
             return 0;

@@ -16,6 +16,7 @@ struct rmdisk {
     u8 gen;                 /* counts medium changes */
     u8 bchg;                /* BIOS change line: a change since INT 13h AH=16h last asked */
     u8 key, asc, ascq;      /* sense of the last check condition */
+    u8 lkey, lasc;          /* the last "not ready" sense logged */
     u8 fails;
     u8 geomgen;             /* gen of the BIOS geometry below */
     u8 heads, spt, ftype;
@@ -82,7 +83,10 @@ static int identify(struct rmdisk *r)
     u32 bs;
     memset(c, 0, sizeof(c));
     c[0] = 0x25;                /* READ CAPACITY */
-    if (cmd(r, c, r->small, 8, 5000)) return -1;
+    if (cmd(r, c, r->small, 8, 5000)) {
+        kprintf("rmdisk: %s: no capacity (sense %x/%02x/%02x)\n", r->bd.model, r->key, r->asc, r->ascq);
+        return -1;
+    }
     bs = be32(r->small + 4);
     if (bs != 512) {
         kprintf("rmdisk: %s: %lu-byte blocks, not supported\n", r->bd.model, bs);
@@ -123,6 +127,11 @@ static int ready(struct rmdisk *r, int force)
     if (x) {
         if (r->media && !(x == 1 && r->key == 0x02 && r->asc == 0x3A) && ++r->fails < 3) return 0;
         r->fails = 0;
+        if (x == 1 && (r->key != r->lkey || r->asc != r->lasc)) {
+            r->lkey = r->key;
+            r->lasc = r->asc;
+            kprintf("rmdisk: %s: not ready (sense %x/%02x/%02x)\n", r->bd.model, r->key, r->asc, r->ascq);
+        }
         gone(r);
         return -2;
     }
