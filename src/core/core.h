@@ -168,6 +168,7 @@ struct blkdev {
     u8 index;
     u16 owner;          /* USB device id of a USB disk, 0 otherwise */
     u8 cdrom;           /* CD/DVD drive (cdrom.c): no drive letters, DOS CD-ROM device */
+    u8 rmdisk;          /* ATAPI removable disk (rmdisk.c: LS-120, ZIP), also without a medium */
     char model[41];
     char serial[21];
     u32 errors;
@@ -211,6 +212,11 @@ struct blkdev *cd_unit(int u);
 int cd_dos_request(u8 *pkt);
 int cd_media(struct blkdev *d);     /* Windows 9x port driver: bit 0 medium, bits 8-15 changes */
 int cd_command(struct blkdev *d, const u8 *cdb, void *buf, u32 len, u8 *sense);   /* len | CDP_OUT: data out */
+/* ---- ATAPI removable disks (rmdisk.c): LS-120 / LS-240, ZIP ---- */
+struct blkdev *rd_register(const char *model, const char *serial, u8 kind, u32 key, cd_packet_fn packet, void *priv);
+int rd_command(struct blkdev *d, const u8 *cdb, void *buf, u32 len, u8 *sense);
+int rd_bios_state(struct blkdev *d, int take, int *chg);
+int rd_bios_geom(struct blkdev *d, u16 *cyls, u8 *heads, u8 *spt, u8 *type);
 
 /* ---- disk controllers ---- */
 int ahci_probe(struct pcidev *p);

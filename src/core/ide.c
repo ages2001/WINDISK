@@ -383,7 +383,22 @@ static void probe_dev(struct ide_chan *c, int slave)
     int r = identify(c, slave, id);
     if (r > 0) {
         /* ATAPI: CD/DVD drives (peripheral type 5 in word 0) */
-        if (identify_packet(c, slave, id) == 0 && ((id[0] >> 8) & 0x1F) == 5) {
+        int type = identify_packet(c, slave, id) == 0 ? (id[0] >> 8) & 0x1F : -1;
+        /* ATAPI direct-access drives with removable media (LS-120, ZIP): Windows 9x only (the
+           BIOS serves them in DOS), and not on a channel the BIOS keeps */
+        if (type == 0 && (id[0] & 0x80) && plat_mode == PM_VXD && !c->cdonly) {
+            char model[41], serial[21];
+            d = kmalloc(sizeof(*d));
+            d->ch = c;
+            d->slave = (u8)slave;
+            d->atapi = 1;
+            trim_ata_string(model, id + 27, 20);
+            trim_ata_string(serial, id + 10, 10);
+            kprintf("ide: %s %04x %s: %s (ATAPI removable disk)\n", c->native ? "native" : "legacy", c->cmd,
+                    slave ? "slave" : "master", model);
+            c->dev[slave] = d;
+            rd_register(model, serial, DK_IDE, ((u32)c->cmd << 16) | (u32)slave, atapi_packet, d);
+        } else if (type == 5) {
             char model[41], serial[21];
             d = kmalloc(sizeof(*d));
             d->ch = c;

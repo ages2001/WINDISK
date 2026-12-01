@@ -341,7 +341,22 @@ static void port_init(struct ahci_ctrl *c, int no)
         /* ATAPI: CD/DVD drives */
         char model[41], serial[21];
         ap->atapi = 1;
-        if (ahci_exec(ap, 0xA1, 0, 0, id, 512, 0) || ((id[0] >> 8) & 0x1F) != 5) {
+        if (ahci_exec(ap, 0xA1, 0, 0, id, 512, 0)) {
+            kprintf("ahci: port %d ATAPI device, no IDENTIFY PACKET DEVICE\n", no);
+            kfree(id);
+            return;
+        }
+        if (((id[0] >> 8) & 0x1F) == 0 && (id[0] & 0x80) && plat_mode == PM_VXD) {
+            /* removable disk (LS-120, ZIP behind a bridge): Windows 9x only */
+            trim_ata_string(model, id + 27, 20);
+            trim_ata_string(serial, id + 10, 10);
+            kfree(id);
+            kprintf("ahci%02x:%02x port %d: %s (ATAPI removable disk)\n", c->pci.bus, c->pci.dev, no, model);
+            c->ports[no] = ap;
+            rd_register(model, serial, DK_AHCI, (PCI_BDF(&c->pci) << 16) | (u32)no, ahci_packet, ap);
+            return;
+        }
+        if (((id[0] >> 8) & 0x1F) != 5) {
             kprintf("ahci: port %d ATAPI device, not a CD/DVD drive\n", no);
             kfree(id);
             return;

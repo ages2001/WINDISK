@@ -134,7 +134,7 @@ struct pdrinfo {                /* VxD service 1 */
     char model[41];
     char serial[21];
     u8 bios;                    /* BIOS INT 13h drive of the disk, 0 none */
-    u8 pad;
+    u8 fdunit;                  /* BIOS floppy drive 00h + 1 / 01h + 1 (removable ATAPI disk), 0 none */
     u32 letters;                    /* its DOS drives (bit 0 A:), from IO.SYS at the start */
 };
 #pragma pack(pop)
@@ -151,6 +151,12 @@ struct pdrinfo {                /* VxD service 1 */
 #define AEP_NO_MORE_DEVICES 2
 #define ISP_CREATE_DDB      0
 #define ISP_INSERT_CALLDOWN 5
+#define ISP_DESTROY_DCB 10
+#define ISP_GET_DCB 7
+#define ISP_ASSOCIATE_DCB 6
+#define ISP_DISASSOCIATE_DCB 15
+#define ISP_FIND_LDM_ENTRY 18
+#define ISP_DELETE_LDM_ENTRY 19
 #define ISP_GET_FIRST_NEXT_DCB 8
 #define ISP_DEALLOC_DDB     9
 #define DRP_MISC_PD         (1UL << 0x13)
@@ -160,6 +166,7 @@ struct pdrinfo {                /* VxD service 1 */
 #define DRP_REMAIN_RESIDENT 1
 #define DCB_type_disk       0
 #define DCB_type_cdrom      5
+#define DCB_type_floppy     0x0A
 #define DCB_BUS_ESDI        0
 #define DCB_BUS_SCSI        1
 #define DCB_DEV_WRITEABLE   0x02
@@ -167,8 +174,11 @@ struct pdrinfo {                /* VxD service 1 */
 #define DCB_DEV_PHYSICAL    0x8000
 #define DCB_DEV_RMM         0x2000
 #define DCB_DEV_INT13_DRIVE 0x01
+#define DCB_DEV2_ATAPI_DEVICE 0x02      /* Windows 98 DDK dcb.h */
 #define DCB_dmd_physical    0x08
 #define DCB_dmd_prot_mode   0x00100000UL
+#define DCB_dmd_lock_unlock_media 0x00010000UL  /* media supports software locking */
+#define DCB_dmd_load_eject_media  0x00020000UL  /* media supports electronic eject (Explorer: Eject) */
 #define IOR_READ            0
 #define IOR_WRITE           1
 #define IOR_VERIFY          2
@@ -183,6 +193,8 @@ struct pdrinfo {                /* VxD service 1 */
 #define IOR_FLUSH_DRIVE_AND_DISCARD 0x28
 #define IORF_SCATTER_GATHER 0x02
 #define IORF_SRB_VALID      0x8000
+#define IORF_CHAR_COMMAND   0x0200      /* xfer_count in bytes */
+#define RMDISK_MARK         0x4B444D52UL    /* dcb rsv1 of an ATAPI removable disk */
 #define IORS_SUCCESS        0
 #define IORS_INVALID_COMMAND 0x16
 #define IORS_MEDIA_ERROR    0x14
@@ -227,6 +239,7 @@ static int trace = 0;           /* set from the VxD options (/D) */
 struct drp pdr_drp = { PDR_DDBNAME, DRP_MISC_PD, 0, 0, PDR_FILE, 1, 0, DRP_IF_STD, DRP_BT_ESDI, 0, 0, { 0, 0 }, 0 };
 #define drp pdr_drp
 static int ndisks;
+static u8 take_floppy = 0xFF;   /* /FD:1: BIOS floppy unit whose letter our removable disk takes */
 #define MAXDDB 16
 static u32 ddbs[MAXDDB];        /* DDBs created, one per devnode */
 
@@ -359,6 +372,103 @@ static int rmm_has(u32 letters)
     }
 }
 
+struct isp_dcb_get {
+    struct isp hdr;
+    u32 dcb, drive;
+};
+struct isp_dcb_destroy {
+    struct isp hdr;
+    u32 dcb;
+};
+
+/* /FD:1, at AEP_BOOT_COMPLETE: the I/O Supervisor gave the BIOS floppy drive's letter to the
+   real-mode mapper and our removable disk a letter of its own. Done at the start of Windows
+   (AEP_INITIALIZE) this faults inside the I/O Supervisor; once all drivers are up the RMM
+   floppy volume is disassociated and destroyed (RMMFLRM.VXD by SweetLow does the destroy and
+   the LDM cleanup), then our volume moves to its letter */
+struct isp_dcb_assoc {
+    struct isp hdr;
+    u32 dcb;
+    u8 drive, flags, pad[2];
+};
+struct isp_drive {              /* ISP_DISASSOCIATE_DCB */
+    struct isp hdr;
+    u32 drive;
+};
+struct isp_ldm {                /* ISP_FIND_LDM_ENTRY, ISP_DELETE_LDM_ENTRY */
+    struct isp hdr;
+    u32 drive, pldm;
+};
+static u32 dcb_of(u32 drive)
+{
+    struct isp_dcb_get g;
+    memzero(&g, sizeof(g));
+    g.hdr.func = ISP_GET_DCB;
+    g.drive = drive;
+    return isp_call(&g) ? 0 : g.dcb;
+}
+static void take_floppy_letter(void)
+{
+    u32 a = take_floppy, i, ours = 0, mine = 0xFF, rmm;
+    struct isp_drive x;
+    struct isp_dcb_destroy k;
+    struct isp_ldm l;
+    struct isp_dcb_assoc s;
+    for (i = 2; i < 26; i++) {
+        u32 dc = dcb_of(i);
+        struct dcb *d = (struct dcb *)dc;
+        if (!dc) continue;
+        if (d->rsv1 == RMDISK_MARK || (d->physical_dcb && ((struct dcb *)d->physical_dcb)->rsv1 == RMDISK_MARK)) {
+            ours = dc;
+            mine = i;
+            break;
+        }
+    }
+    dbghex("pdr: floppy letter take-over, our dcb ", ours);
+    dbghex("pdr:     our letter ", mine);
+    if (!ours) return;
+    rmm = dcb_of(a);
+    dbghex("pdr:     dcb at the floppy letter ", rmm);
+    if (rmm) {
+        struct dcb *d = (struct dcb *)rmm;
+        dbghex("pdr:     its flags ", d->device_flags);
+        dbghex("pdr:     its type ", d->device_type);
+        if (!(d->device_flags & DCB_DEV_RMM) || d->device_type != DCB_type_floppy) return;
+        memzero(&x, sizeof(x));
+        x.hdr.func = ISP_DISASSOCIATE_DCB;
+        x.drive = a;
+        isp_call(&x);
+        dbghex("pdr:     rmm disassociate ", x.hdr.result);
+        memzero(&k, sizeof(k));
+        k.hdr.func = ISP_DESTROY_DCB;
+        k.dcb = rmm;
+        isp_call(&k);
+        dbghex("pdr:     rmm destroy ", k.hdr.result);
+    }
+    memzero(&l, sizeof(l));
+    l.hdr.func = ISP_FIND_LDM_ENTRY;
+    l.drive = a;
+    if (!isp_call(&l) && l.pldm) {
+        dbghex("pdr:     ldm flags ", *(u16 *)(l.pldm + 0x10));
+        memzero(&l, sizeof(l));
+        l.hdr.func = ISP_DELETE_LDM_ENTRY;
+        l.drive = a;
+        isp_call(&l);
+        dbghex("pdr:     ldm delete ", l.hdr.result);
+    }
+    memzero(&x, sizeof(x));
+    x.hdr.func = ISP_DISASSOCIATE_DCB;
+    x.drive = mine;
+    isp_call(&x);
+    dbghex("pdr:     our disassociate ", x.hdr.result);
+    memzero(&s, sizeof(s));
+    s.hdr.func = ISP_ASSOCIATE_DCB;
+    s.dcb = ours;
+    s.drive = (u8)a;
+    isp_call(&s);
+    dbghex("pdr:     our associate ", s.hdr.result);
+}
+
 /* a FAT partition in the partition table of a disk (DOS has its partitions as drives) */
 static u8 sec0[4096];
 static int fat_parts(u32 h, u32 ssize)
@@ -390,9 +500,65 @@ static void aer_inquiry(struct aep_dcb *a)
     }
     /* at the start of Windows the I/O Supervisor hands the real-mode volumes over cleanly;
        once Windows runs (SYSSTATE_VXDINITCOMPLETED and later) they may have open files */
-    if (info.bios >= 0x80 && vmm_init_state() >= 0x30000000UL && rmm_has(info.letters)) {
+    if ((info.bios >= 0x80 || (info.fdunit & 15)) && vmm_init_state() >= 0x30000000UL && rmm_has(info.letters)) {
         dbghex("pdr: BIOS drive in compatibility mode, ours at the next start of Windows: ", info.bios);
         a->hdr.result = AEP_NO_MORE_DEVICES;
+        return;
+    }
+    if (info.cdrom == 2 && info.fdunit && !(info.fdunit >> 4)) {
+        /* a BIOS floppy drive (/FD:0, the default): it stays with the real-mode mapper,
+           whose INT 13h calls the VxD serves; a DCB of ours would give the medium a second
+           drive letter */
+        dbghex("pdr: removable disk is BIOS floppy drive, real-mode mapper keeps it: ", (info.fdunit & 15) - 1);
+        a->hdr.result = AEP_NO_MORE_DEVICES;
+        return;
+    }
+    if (info.cdrom == 2) {
+        u8 fdmode = (u8)(info.fdunit >> 4), fd = (u8)(info.fdunit & 15);
+        u32 n = info.sectors_lo ? info.sectors_lo : 2880;
+        /* ATAPI removable disk (LS-120, ZIP): a disk with removable media, as USB disks
+           are (a SCSI disk DCB made Windows 98 fail at the start). Lock, eject and the
+           media check are done here (pdr_request) */
+        d->device_type = DCB_type_disk;
+        d->bus_type = DCB_BUS_ESDI;
+        d->actual_sector_cnt[0] = n;
+        d->actual_sector_cnt[1] = 0;
+        d->actual_blk_size = 512;
+        geometry(n, 0, &d->actual_head_cnt, &d->actual_spt, &d->actual_cyl_cnt);
+        d->max_xfer_len = 0x10000;
+        d->max_sg_elements = 16;
+        d->scsi_target_id = d->unit_on_ctl;
+        d->device_flags |= DCB_DEV_PHYSICAL | DCB_DEV_REMOVABLE;
+        if (!info.wprot) d->device_flags |= DCB_DEV_WRITEABLE;
+        d->dmd_flags |= DCB_dmd_physical | DCB_dmd_prot_mode | DCB_dmd_lock_unlock_media | DCB_dmd_load_eject_media;
+        d->device_flags2 |= DCB_DEV2_ATAPI_DEVICE;     /* as ESDI_506 has its ATAPI drives */
+        if (fd && fdmode != 3) {
+            /* /FD:1, /FD:2: the BIOS floppy drive A: / B: of the drive, the I/O Supervisor
+               takes its real-mode drive letter over. /FD:3: a drive of its own */
+            d->device_flags |= DCB_DEV_INT13_DRIVE;
+            d->bdd_int13 = (u8)(fd - 1);
+            d->bdd_flags |= DCB_DEV_INT13_DRIVE;
+            d->unit_number = (u8)(fd - 1);
+            /* /FD:1: a floppy DCB as ESDI_506 gives its LS-120 (MKELS120.VXD takes type 0 or
+               0Ah): the I/O Supervisor hands only floppy DCBs the letters A: and B: */
+            if (fdmode == 1) {
+                d->device_type = DCB_type_floppy;
+                take_floppy = (u8)(fd - 1);
+            }
+            dbghex("pdr: removable disk is BIOS floppy drive, mode ", ((u32)fdmode << 8) | (fd - 1));
+        }
+        d->inquiry_flags[0] = d->device_type;  /* the I/O Supervisor takes the type from here */
+        d->inquiry_flags[1] = 0x80;
+        padcopy(d->vendor_id, PDR_VENDOR, 8);
+        padcopy(d->product_id, info.model, 16);
+        padcopy(d->rev_level, "1.2", 4);
+        padcopy(d->port_name, PDR_VENDOR, 8);
+        d->port_specific = info.handle;
+        d->rsv1 = RMDISK_MARK;
+        d->rsv2 = ddb->dn;                      /* for the medium's size (IOR_COMPUTE_GEOM) */
+        a->hdr.result = AEP_SUCCESS;
+        ndisks++;
+        dbg("pdr: removable disk configured\n");
         return;
     }
     if (info.cdrom) {
@@ -497,6 +663,10 @@ static void aer_config(struct aep_dcb *a)
     c.req = (u32)thk_request;
     c.ddb = a->hdr.ddb;
     c.flags = DCB_dmd_physical | DCB_dmd_prot_mode;
+    /* the removable disk's eject and lock, as ESDI_506 announces them for its ATAPI
+       drives: the I/O Supervisor then offers Eject (MKELS120.VXD passes them through) */
+    if (((struct dcb *)a->dcb)->rsv1 == RMDISK_MARK)
+        c.flags |= DCB_dmd_lock_unlock_media | DCB_dmd_load_eject_media;
     c.lgn = a->hdr.lgn;
     a->hdr.result = isp_call(&c) ? AEP_FAILURE : AEP_SUCCESS;
     if (trace) {
@@ -512,7 +682,7 @@ static void aer_config(struct aep_dcb *a)
 
 void __cdecl pdr_aer(struct aep *a)
 {
-    if (trace) {
+    if (trace && a->func != 0x12 && a->func != 0x13 && a->func != 0x0E) {   /* not the periodic ones */
         dbghex("pdr: aep ", a->func);
         dbghex("pdr:     ddb ", a->ddb);
         if (a->func == AEP_CONFIG_DCB || a->func == AEP_UNCONFIG_DCB || a->func == AEP_DEVICE_INQUIRY ||
@@ -533,11 +703,14 @@ void __cdecl pdr_aer(struct aep *a)
         break;
     }
     case AEP_BOOT_COMPLETE:
+        if (take_floppy != 0xFF) take_floppy_letter();
         if (trace) dump_dcbs();
         a->result = AEP_SUCCESS;
         break;
     case AEP_UNCONFIG_DCB:
     case AEP_PEND_UNCONFIG_DCB:
+    case 0x01:      /* AEP_SYSTEM_CRIT_SHUTDOWN */
+    case 0x0E:      /* AEP_SYSTEM_SHUTDOWN: failed, the I/O Supervisor sends it again and again */
         a->result = AEP_SUCCESS;
         break;
     default:
@@ -595,6 +768,7 @@ struct srb {
 #define SRB_STATUS_INVALID_REQUEST 0x06
 #define SRB_STATUS_NO_DEVICE    0x08
 #define SRB_STATUS_AUTOSENSE_VALID 0x80
+#define SRB_FLAGS_DATA_IN       0x40
 #define SRB_FLAGS_DATA_OUT      0x80
 #define CDP_OUT                 0x80000000UL    /* core_cd_command: data to the drive */
 
@@ -639,6 +813,13 @@ static u16 do_srb(struct dcb *d, struct srb *b, struct ior *ir)
         b->srb_status = SRB_STATUS_SUCCESS;
         return IORS_SUCCESS;
     }
+    if (!len && ir->xfer_count && (b->flags & (SRB_FLAGS_DATA_IN | SRB_FLAGS_DATA_OUT))) {
+        /* Windows 98's SCSI'izer leaves the data of READ / WRITE in the IOR: its count in
+           blocks of the drive (bytes with IORF_CHAR_COMMAND), its buffer or scatter list */
+        len = (ir->flags & IORF_CHAR_COMMAND) ? ir->xfer_count : ir->xfer_count * d->actual_blk_size;
+        buf = ir->buffer_ptr;
+        if (trace) dbghex("pdr:     data of the IOR, bytes ", len);
+    }
     out = (b->flags & SRB_FLAGS_DATA_OUT) && len;
     if (len && (ir->flags & IORF_SCATTER_GATHER) && (!buf || buf == ir->buffer_ptr)) {
         /* the IOR's scatter list (Windows 98 puts its address into the SRB too) */
@@ -675,26 +856,76 @@ static u16 do_srb(struct dcb *d, struct srb *b, struct ior *ir)
     return IORS_NO_DEVICE;
 }
 
+/* the requests of an ATAPI removable disk (LS-120, ZIP) that are commands of the drive;
+   0xFFFF: the common ones (read, write, ...) */
+static u16 rmdisk_ior(struct dcb *d, struct ior *r)
+{
+    u8 cdb[12], sense[18];
+    int i, x;
+    for (i = 0; i < 12; i++) cdb[i] = 0;
+    switch (r->func) {
+    case IOR_EJECT_MEDIA:
+    case IOR_LOAD_MEDIA:
+        cdb[0] = 0x1B;                          /* START STOP UNIT: eject / load */
+        cdb[4] = r->func == IOR_EJECT_MEDIA ? 2 : 3;
+        break;
+    case IOR_LOCK_MEDIA:
+    case IOR_UNLOCK_MEDIA:
+        cdb[0] = 0x1E;                          /* PREVENT ALLOW MEDIUM REMOVAL */
+        cdb[4] = r->func == IOR_LOCK_MEDIA;
+        break;
+    case IOR_MEDIA_CHECK:
+    case IOR_MEDIA_CHECK_RESET:
+    case IOR_COMPUTE_GEOM:
+        break;                                  /* TEST UNIT READY */
+    default:
+        return 0xFFFF;
+    }
+    x = core_cd_command(d->port_specific, cdb, 0, 0, sense);
+    if (trace) dbghex("pdr:     removable disk command/result ", ((u32)cdb[0] << 8) | (u32)(x & 0xFF));
+    if (x < 0) return IORS_NO_DEVICE;
+    if (cdb[0] == 0x00) {
+        if (x || !core_blk_status(d->port_specific)) return IORS_NO_MEDIA;
+        if (r->func == IOR_COMPUTE_GEOM) {
+            /* the medium now in the drive */
+            struct pdrinfo info;
+            if (core_blk_lookup(d->rsv2, d->unit_on_ctl, &info) == 0 && info.handle == d->port_specific &&
+                info.sectors_lo) {
+                d->actual_sector_cnt[0] = info.sectors_lo;
+                geometry(info.sectors_lo, 0, &d->actual_head_cnt, &d->actual_spt, &d->actual_cyl_cnt);
+                if (info.wprot) d->device_flags &= ~(u32)DCB_DEV_WRITEABLE;
+                else d->device_flags |= DCB_DEV_WRITEABLE;
+            }
+        }
+        return IORS_SUCCESS;
+    }
+    if (x == 1 && (sense[2] & 0x0F) == 0x02) return IORS_NO_MEDIA;
+    return x ? IORS_INVALID_COMMAND : IORS_SUCCESS;
+}
+
 void __cdecl pdr_request(struct iop *p)
 {
     struct ior *r = &p->ior;
     struct dcb *d = (struct dcb *)p->physical_dcb;
     u32 *cb;
-    if (trace) {
+    /* /D: reads and writes of fixed disks would flood the log */
+    int tr = trace && (d->rsv1 == RMDISK_MARK || d->device_type == DCB_type_cdrom);
+    if (tr) {
         dbghex("pdr: ior func ", r->func);
         dbghex("pdr:     dcb ", p->physical_dcb);
         dbghex("pdr:     flags ", r->flags);
         dbghex("pdr:     sector ", r->start_addr[0]);
         dbghex("pdr:     count ", r->xfer_count);
-        if (d->device_type == DCB_type_cdrom) {
+        if (d->bus_type == DCB_BUS_SCSI) {
             dbghex("pdr:     buffer ", r->buffer_ptr);
             dbghex("pdr:     srb ", p->srb);
         }
     }
-    if ((r->flags & IORF_SRB_VALID) && p->srb && d->device_type == DCB_type_cdrom) {
+    if ((r->flags & IORF_SRB_VALID) && p->srb && d->bus_type == DCB_BUS_SCSI) {
         r->status = do_srb(d, (struct srb *)p->srb, r);
         goto done;
     }
+    if (d->rsv1 == RMDISK_MARK && (r->status = rmdisk_ior(d, r)) != 0xFFFF) goto done;
     switch (r->func) {
     case IOR_READ: r->status = do_io(d, r, 0); break;
     case IOR_WRITE: r->status = do_io(d, r, 1); break;
@@ -718,7 +949,7 @@ void __cdecl pdr_request(struct iop *p)
     }
 done:
     /* complete: the next callback entry down the IOP callback table */
-    if (trace) dbghex("pdr:     status ", r->status);
+    if (tr) dbghex("pdr:     status ", r->status);
     p->callback_ptr -= 8;
     cb = (u32 *)p->callback_ptr;
     pdr_call1((void *)cb[0], p);

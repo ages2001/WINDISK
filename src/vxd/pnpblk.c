@@ -13,7 +13,7 @@ struct pdrinfo {
     char model[41];
     char serial[21];
     u8 bios;                        /* the BIOS INT 13h drive (80h ..) of this disk, 0 none */
-    u8 pad;
+    u8 fdunit;                      /* BIOS floppy drive 00h + 1 / 01h + 1 of the disk, 0 none */
     u32 letters;                    /* its DOS drives (bit 0 A:), from IO.SYS at the start */
 };
 
@@ -52,10 +52,20 @@ int __cdecl svc_blk_lookup(u32 dn, u32 unit, struct pdrinfo *out)
         out->ssize = d->cdrom ? 2048 : 512;
         out->removable = d->removable;
         out->wprot = d->wprot;
-        out->cdrom = d->cdrom;
+        out->cdrom = d->cdrom ? 1 : d->rmdisk ? 2 : 0;    /* 2: ATAPI removable disk, SCSI DCB */
         out->present = d->present;
         strlcpy(out->model, d->model, sizeof(out->model));
         strlcpy(out->serial, d->serial, sizeof(out->serial));
+        if (d->rmdisk) {
+            if (!d->present) out->sectors_lo = out->sectors_hi = 0;
+            out->fdunit = (u8)vxd_bios_floppy(d);
+            if (out->fdunit) {
+                extern int vxd_fdmode;
+                out->letters = vxd_floppy_letters(out->fdunit - 1);
+                out->fdunit |= (u8)(vxd_fdmode << 4);       /* the port driver's way with it */
+            }
+            return 0;
+        }
         out->bios = (u8)vxd_bios_unit(d);
         if (out->bios) out->letters = vxd_bios_letters(out->bios);
         return 0;
@@ -270,6 +280,10 @@ int __cdecl svc_cd_command(u32 h, const u8 *cdb, void *buf, u32 len, u8 *sense)
     int r;
     if (!d) return -1;
     vmm_begin_crit();
+#ifdef WIN_DISK
+    if (d->rmdisk) r = rd_command(d, cdb, buf, len, sense);
+    else
+#endif
     r = cd_command(d, cdb, buf, len, sense);
     vmm_end_crit();
     return r;

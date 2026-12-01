@@ -457,6 +457,32 @@ disk identity.
 * The file systems of DOS and Windows 9x are limited to MBR partitions within the first
   2 TB; GPT partitions get DOS letters, but Windows 9x's own partition code does not read GPT.
 
+## 8d. ATAPI removable disks (LS-120 / LS-240, ZIP) — Windows 95/98/ME
+
+* ATAPI direct-access drives with removable media on IDE and AHCI (LS-120 / LS-240
+  SuperDisk, ATAPI ZIP) are driven by the core (`rmdisk.c`) in Windows 9x: READ / WRITE(10)
+  with 512-byte sectors, medium tracking (TEST UNIT READY, unit attention), write protection,
+  lock and eject. In DOS the BIOS keeps serving them.
+* WINDISK.PDR gives each drive a removable disk DCB with the lock / eject demand flags, so
+  Explorer offers **Eject** (START STOP UNIT) and Windows locks the medium while it is in use.
+* A drive the BIOS made a floppy drive of (A: / B:, e.g. the `floppy_a` of SeaBIOS) is
+  recognised by INT 13h AH=48h (the command port and master / slave in the device parameter
+  table); the VxD then serves that BIOS floppy drive's INT 13h calls itself. The `/FD:n`
+  option (`Options=` in `[WINDISK]` of SYSTEM.INI) says what Windows does with it:
+
+| Option | Effect |
+|--------|--------|
+| `/FD:0` (default) | the real-mode mapper keeps the BIOS floppy drive (compatibility mode); no DCB of WINDISK.PDR |
+| `/FD:1` | protected mode with the floppy drive's letter: at boot complete WINDISK.PDR removes the real-mode mapper's floppy volume (disassociate, destroy DCB, LDM entry) and moves its own volume to that letter (A:) |
+| `/FD:2` | the DCB is tied to the BIOS floppy drive, the I/O Supervisor picks the letter (experimental) |
+| `/FD:3` | protected mode with a letter of its own (the next free one); A: stays in compatibility mode |
+
+* Removing the real-mode mapper's floppy DCB during the I/O Supervisor's initialisation
+  (AEP_INITIALIZE) ends in a Windows protection error; it is done at AEP_BOOT_COMPLETE.
+* Tried on Windows 98 SE with an LS-120 ("LS-120 VER5 UHD Floppy") on the PATA channel of a VIA VT6421, behind the
+  ReBIOS / SeaBIOS floppy emulation: `/FD:1` gives "Removable disk (A:)" with Eject, Format
+  and Copy Disk.
+
 ## 9. Tools
 
 ```

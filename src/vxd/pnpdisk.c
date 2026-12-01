@@ -232,7 +232,7 @@ void pkg_sync(void)
         struct blkdev *d = blk_get(i);
         struct diskview *x = &v[n];
         int chan = 0, native = 0;
-        if (!d->present && !d->cdrom) continue;
+        if (!d->present && !d->cdrom && !d->rmdisk) continue;
         memset(x, 0, sizeof(*x));
         x->key = d->key;
         x->key2 = d->key2;

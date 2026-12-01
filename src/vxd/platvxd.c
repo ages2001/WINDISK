@@ -652,6 +652,47 @@ static struct biosunit {
 } bunit[8];
 static int bios_scanned, i13_hooked;
 
+/* BIOS floppy drives 00h / 01h that the BIOS made of an ATAPI removable disk (SeaBIOS of
+   ReBIOS: floppy_a / floppy_b, an LS-120 or ZIP as A: / B:). The BIOS keeps their disk
+   services: INT 13h AH=48h gives the drive's command port and master / slave (the device
+   parameter table), by which it is one of our removable disks. */
+static struct fdunit {
+    u8 ok, slave;
+    u16 cmd;
+    u32 letters;                /* its DOS drives, bit 0 A: */
+    u8 st;                      /* status of the last call (AH=01h) */
+} fdu[2];
+static struct blkdev *fddisk[2];
+
+static struct blkdev *fd_map(int k)
+{
+    int i;
+    if (k > 1 || !fdu[k].ok) return NULL;
+    if (fddisk[k]) return fddisk[k];
+    for (i = 0; i < blk_count(); i++) {
+        struct blkdev *d = blk_get(i);
+        if (d && d->rmdisk && d->kind == DK_IDE && d->key == (((u32)fdu[k].cmd << 16) | fdu[k].slave)) {
+            fddisk[k] = d;
+            kprintf("vxd: BIOS floppy drive %02x is %s: its transfers are done by " I13NAME "\n", k, d->model);
+            return d;
+        }
+    }
+    return NULL;
+}
+
+int vxd_bios_floppy(struct blkdev *d)
+{
+    int k;
+    for (k = 0; k < 2; k++)
+        if (fd_map(k) == d && d) return k + 1;
+    return 0;
+}
+
+u32 vxd_floppy_letters(int unit)
+{
+    return unit >= 0 && unit < 2 ? fdu[unit].letters : 0;
+}
+
 static struct blkdev *i13_map(int k)
 {
     struct biosunit *b = &bunit[k];
@@ -738,6 +779,45 @@ static void bios_scan(void)
         }
     }
     cb->nbios = (u8)n;
+#ifdef WIN_DISK
+    {
+        u16 eq = *(u16 *)v86p(vm, 0x40, 0x10);
+        int nfd = (eq & 1) ? ((eq >> 6) & 3) + 1 : 0;
+        for (k = 0; k < nfd && k < 2; k++) {
+            u8 *p;
+            c->eax = 0x4100;
+            c->ebx = 0x55AA;
+            c->edx = k;
+            c->eflags &= ~1UL;
+            vmm_exec_int(0x13, c);
+            if ((c->eflags & 1) || (u16)c->ebx != 0xAA55 || !(c->ecx & 1)) continue;
+            c->esp = (c->esp & 0xFFFF0000UL) | ((c->esp - 0x60) & 0xFFFF);
+            p = v86p(vm, c->ss, c->esp);
+            memset(p, 0, 0x60);
+            *(u16 *)p = 0x42;
+            c->ds = c->ss;
+            c->esi = c->esp & 0xFFFF;
+            c->eax = 0x4800;
+            c->edx = k;
+            c->eflags &= ~1UL;
+            vmm_exec_int(0x13, c);
+            if (!(c->eflags & 1) && *(u16 *)p >= 0x1E) {
+                u32 dp = *(u32 *)(p + 0x1A);
+                if (dp && dp != 0xFFFFFFFFUL) {
+                    u8 *t = v86p(vm, (u16)(dp >> 16), dp & 0xFFFF);
+                    /* device parameter table: command port, ..., head register prefix
+                       (bit 4 slave), ..., options (bit 6 ATAPI) */
+                    if (*(u16 *)t && (*(u16 *)(t + 10) & 0x40)) {
+                        fdu[k].cmd = *(u16 *)t;
+                        fdu[k].slave = (u8)((t[4] >> 4) & 1);
+                        fdu[k].ok = 1;
+                    }
+                }
+            }
+            c->esp = (c->esp & 0xFFFF0000UL) | ((c->esp + 0x60) & 0xFFFF);
+        }
+    }
+#endif
     /* the DOS block devices (IO.SYS): BIOS unit, drive, BPB */
     c->eax = 0x0803;
     c->eflags &= ~1UL;
@@ -747,6 +827,7 @@ static void bios_scan(void)
     for (guard = 0; guard < 26 && off != 0xFFFF && (seg || off); guard++) {
         u8 *bds = v86p(vm, seg, off);
         u8 unit = bds[4];
+        if (unit < 2 && bds[5] < 26) fdu[unit].letters |= 1UL << bds[5];
         if (unit >= 0x80 && unit < 0x80 + n && bunit[unit - 0x80].nbpb < I13_MAXBPB &&
             *(u16 *)(bds + 6) == 512) {
             struct biosunit *b = &bunit[unit - 0x80];
@@ -762,6 +843,10 @@ static void bios_scan(void)
         kprintf("vxd: BIOS drive %02x: %u/%u/%u, %lu sectors%s, %d DOS drive(s)\n", 0x80 + k,
                 cb->biosgeom[k].cyls, cb->biosgeom[k].heads, cb->biosgeom[k].spt, (u32)bunit[k].sectors,
                 bunit[k].edd ? "" : " (no EDD)", bunit[k].nbpb);
+    for (k = 0; k < 2; k++)
+        if (fdu[k].ok)
+            kprintf("vxd: BIOS floppy drive %02x: ATAPI at %04x %s, DOS drives %08lx\n", k, fdu[k].cmd,
+                    fdu[k].slave ? "slave" : "master", fdu[k].letters);
 }
 
 /* the BIOS drive (80h ..) that is disk d, 0 if none */
@@ -783,7 +868,7 @@ u32 vxd_bios_letters(int unit)
 /* Windows 95/98/ME: the BIOS drives that are our disks get their transfers from us */
 static void i13_pnp_hook(void)
 {
-    if (i13_hooked || !bios_scanned || !cb->nbios) return;
+    if (i13_hooked || !bios_scanned || (!cb->nbios && !fdu[0].ok && !fdu[1].ok)) return;
     i13_hooked = 1;
     if (vmm_hook_v86_int(0x13, (void *)thk_int13))
         kprintf("vxd: INT 13h hook refused, the BIOS keeps its drives\n");
@@ -807,10 +892,105 @@ static int i13_rw(u32 vm, struct blkdev *d, u64 lba, u32 n, u16 seg, u16 off, in
     return 0;
 }
 
+#ifdef WIN_DISK
+/* INT 13h of a BIOS floppy drive that is one of our removable disks (fd_map): the transfers,
+   the media and change line state are ours; nothing goes to the BIOS's code for the drive,
+   which would drive the same channel under us */
+static u32 i13_floppy(u32 vm, struct crs *c, int k, struct blkdev *d)
+{
+    u8 ah = (u8)(c->eax >> 8), st = 0, heads, spt, type;
+    u16 cyls;
+    int chg;
+    switch (ah) {
+    case 0x00: case 0x0D: case 0x10: case 0x11: case 0x0C: case 0x47: case 0x17:
+        break;                                              /* reset, seek, media type */
+    case 0x01:
+        st = fdu[k].st;
+        c->eax = (c->eax & 0xFFFF0000UL) | ((u32)st << 8) | st;
+        if (st) c->eflags |= 1;
+        else c->eflags &= ~1UL;
+        return 0;
+    case 0x15:                                              /* drive type: change line */
+        c->eax = (c->eax & 0xFFFF00FFUL) | 0x0200;
+        c->eflags &= ~1UL;
+        return 0;
+    case 0x16:                                              /* change line */
+        st = (u8)rd_bios_state(d, 1, &chg);
+        if (st || chg) st = 0x06;
+        break;
+    case 0x18:                                              /* set media type: the parameter table */
+    case 0x08:                                              /* parameters */
+        if (ah == 0x08 && !rd_bios_geom(d, &cyls, &heads, &spt, &type)) {
+            u16 eq = *(u16 *)v86p(vm, 0x40, 0x10);
+            u32 cm = cyls - 1;
+            c->ebx = (c->ebx & 0xFFFFFF00UL) | type;
+            c->ecx = (c->ecx & 0xFFFF0000UL) | ((cm & 0xFF) << 8) | ((cm >> 2) & 0xC0) | spt;
+            c->edx = (c->edx & 0xFFFF0000UL) | ((u32)(heads - 1) << 8) | ((eq & 1) ? ((eq >> 6) & 3) + 1 : 1);
+        } else if (ah == 0x08) {
+            u16 eq = *(u16 *)v86p(vm, 0x40, 0x10);
+            c->ebx = (c->ebx & 0xFFFFFF00UL) | 0x10;        /* no medium: the 1.44 MB geometry */
+            c->ecx = (c->ecx & 0xFFFF0000UL) | (79 << 8) | 18;
+            c->edx = (c->edx & 0xFFFF0000UL) | (1 << 8) | ((eq & 1) ? ((eq >> 6) & 3) + 1 : 1);
+        }
+        c->edi = (c->edi & 0xFFFF0000UL) | *(u16 *)v86p(vm, 0, 0x78);      /* INT 1Eh: parameter table */
+        c->es = *(u16 *)v86p(vm, 0, 0x7A);
+        if (ah == 0x08) c->eax &= 0xFFFF0000UL;
+        break;
+    case 0x02: case 0x03: case 0x04: {
+        u32 cyl = ((c->ecx >> 8) & 0xFF) | ((c->ecx & 0xC0) << 2), sec = c->ecx & 0x3F, head = (c->edx >> 8) & 0xFF;
+        u32 n = c->eax & 0xFF;
+        st = (u8)rd_bios_state(d, 0, NULL);
+        if (!st && rd_bios_geom(d, &cyls, &heads, &spt, &type)) st = 0x0C;
+        if (!st && (!sec || sec > spt || head >= heads || !n)) st = 0x04;
+        if (!st && ah != 0x04) {
+            st = (u8)i13_rw(vm, d, (cyl * heads + head) * spt + sec - 1, n, c->es, (u16)c->ebx, ah == 0x03);
+            if (st == 0xCC) st = d->wprot ? 0x03 : 0x04;
+            else if (st == 0x10) st = d->present ? 0x04 : 0x80;
+        }
+        if (st) c->eax &= ~0xFFUL;
+        break;
+    }
+    case 0x42: case 0x43: case 0x44: {
+        u8 *p = v86p(vm, c->ds, c->esi);
+        u32 n = *(u16 *)(p + 2);
+        u64 lba = *(u32 *)(p + 8) | ((u64)*(u32 *)(p + 12) << 32);
+        st = (u8)rd_bios_state(d, 0, NULL);
+        if (!st && (p[0] < 16 || *(u32 *)(p + 4) == 0xFFFFFFFFUL)) st = 0x01;
+        if (!st && ah != 0x44) {
+            st = (u8)i13_rw(vm, d, lba, n, *(u16 *)(p + 6), *(u16 *)(p + 4), ah == 0x43);
+            if (st == 0xCC) st = d->wprot ? 0x03 : 0x04;
+            else if (st == 0x10) st = d->present ? 0x04 : 0x80;
+        }
+        if (st) *(u16 *)(p + 2) = 0;
+        break;
+    }
+    case 0x05:                                              /* format track: not here */
+        st = 0x01;
+        break;
+    default:
+        if (i13errs++ < 16) kprintf("vxd: INT 13h %02x floppy %02x: to the BIOS\n", ah, k);
+        return 1;                                           /* 41h, 48h ...: reports only */
+    }
+    fdu[k].st = st;
+    *v86p(vm, 0x40, 0x41) = st;                             /* BIOS data area: diskette status */
+    i13_ret(c, st);
+    return 0;
+}
+#endif
+
 u32 __cdecl vxd_int13(u32 vm, struct crs *c)
 {
     u8 drv = (u8)c->edx, ah = (u8)(c->eax >> 8), st;
     struct blkdev *d;
+#ifdef WIN_DISK
+    if (drv < 2 && bios_scanned && fdu[drv].ok) {
+        d = fd_map(drv);
+        if (d) {
+            if (!i13calls++) kprintf("vxd: first INT 13h call for BIOS floppy drive %02x served by " I13NAME "\n", drv);
+            return i13_floppy(vm, c, drv, d);
+        }
+    }
+#endif
     if (drv < 0x80 || drv >= 0x88) return 1;
     d = i13disk[drv - 0x80];
     if (!d && bios_scanned) d = i13_map(drv - 0x80);
@@ -1253,6 +1433,7 @@ static const struct optname optnames[] = {
 };
 
 static int standalone;
+int vxd_fdmode;                 /* /FD:n, BIOS floppy drives on removable ATAPI disks (winpdr.c) */
 
 static void parse_options(const char *s)
 {
@@ -1281,6 +1462,12 @@ static void parse_options(const char *s)
         }
         tok[n] = 0;
         if (!n) continue;
+#ifdef WIN_DISK
+        if (!strncmp(tok, "FD:", 3) && tok[3] >= '0' && tok[3] <= '9') {
+            vxd_fdmode = tok[3] - '0';
+            continue;
+        }
+#endif
 #ifdef WIN_USB
         if (!strncmp(tok, "SPEED:", 6)) {
             int v = 0;
